@@ -303,8 +303,6 @@ manifest it may not understand. To pin jrs exactly, see
 [kotlin]
 version = "2.4.20"                    # the compiler, and the implied kotlin-stdlib
 kotlinc-args = ["-Xjsr305=strict"]    # optional, appended verbatim
-main-kotlinc-args = ["-Xexplicit-api=strict"]  # optional, for the main sources only
-test-kotlinc-args = ["-Werror"]       # optional, for the tests (and suites) only
 compiler-jvm-args = ["-Xmx2g"]        # optional, for the compiler's JVM
 plugins = ["serialization"]           # optional, Kotlin compiler plugins
 ```
@@ -316,9 +314,7 @@ A table turns the language on. See [Kotlin, Scala and Groovy](#kotlin-scala-and-
 | `version` | — | Required. The compiler, pinned: Kotlin 2.0+, Scala 2.13.9+ or 3.3+, Groovy 4.0+. |
 | `source-dir` | `src/main/<lang>` | Another main source root. |
 | `test-dir` | `src/test/<lang>` | Another test source root. |
-| `kotlinc-args` / `scalac-args` / `groovyc-args` | `[]` | Extra compiler flags for every compilation, passed through verbatim. |
-| `main-kotlinc-args` / `main-scalac-args` / `main-groovyc-args` | `[]` | Flags for the main sources alone, after the shared ones. Kotlin's `-Xexplicit-api=strict` belongs here: in `kotlinc-args` it would fail the tests. |
-| `test-kotlinc-args` / `test-scalac-args` / `test-groovyc-args` | `[]` | Flags for the tests and every `[test.suites]` suite, after the shared ones. |
+| `kotlinc-args` / `scalac-args` / `groovyc-args` | `[]` | Extra compiler flags, passed through verbatim. |
 | `compiler-jvm-args` | `[]` | Flags for the JVM the compiler runs in, such as `-Xmx2g` or `-Xss4m`. |
 | `plugins` | `[]` | Kotlin only: compiler plugins by name — `serialization`, `spring`, `jpa`, `allopen`, `noarg`, `power-assert`. |
 
@@ -339,7 +335,6 @@ jvm-args = ["-Dmode=test"]                   # for the test JVM
 jacoco-version = "0.8.15"                    # for `jrs test --coverage`; optional
 java-agents = ["org.mockito:mockito-core"]
 env = { TZ = "UTC" }
-cwd = "work"                                # where the test JVM runs, relative to the project root; unset, where jrs runs
 retries = 2                                  # run failed tests again; optional
 forks = 4                                    # test JVMs to split the classes among; jrs picks unless set
 coverage-minimum = { line = 0.80, branch = 0.70 }   # for `jrs test --coverage`; optional
@@ -393,10 +388,9 @@ jrs was started. Both take the placeholders a task does (`{target}`,
 `{free-port.<name>}`: a TCP port nothing listens on, picked when the command
 starts and the same for every value that names it, so a test server's port
 and the URL built from it agree (`PORT = "{free-port.web}"`,
-`URL = "http://localhost:{free-port.web}"`). `test.cwd` (and a suite's `cwd`)
-set where their JVMs run, relative to the project root; unset, they run where
-jrs does. `env` and `cwd` belong to `jrs run` and `jrs test`, so an image's
-launchers do not take them.
+`URL = "http://localhost:{free-port.web}"`). There is no `test.cwd`: the test
+JVM runs where jrs does. `env` and `cwd` belong to `jrs run` and `jrs test`,
+so an image's launchers do not take them.
 
 `share-classes = "archive"` starts the test JVM from a class-data-sharing
 archive of the dependency jars, as jrs already does for the compilers, and so
@@ -519,7 +513,8 @@ with `--fat` for a self-contained obfuscated jar.
 
 Each entry maps a `"group:artifact"` coordinate to a version string.
 `[dev-dependencies]` are on the test classpath only and are excluded from a fat
-jar.
+jar. A test suite's own libraries go in its
+[`[test.suites.<name>.dependencies]`](#test-suites) instead.
 
 The long form is a table with a `version` and any of the following:
 
@@ -587,8 +582,9 @@ vendor-api = { path = "libs/vendor-api.jar", compile-only = true }
 The jar has no coordinate, so its key is a name of your choosing (letters,
 digits, `.`, `-` and `_`), and the path is relative to the project root. The
 jar is taken as it is, with no transitive graph. `compile-only` and
-`runtime-only` apply as usual, and in `[dev-dependencies]` the jar is
-test-only. `jrs.lock` records the relative path and pins the jar's SHA-256.
+`runtime-only` apply as usual; in `[dev-dependencies]` the jar is test-only,
+and in a [test suite's](#test-suites) own table it is that suite's alone.
+`jrs.lock` records the relative path and pins the jar's SHA-256.
 The jar is re-hashed on every build, and one that changed under the same name
 fails the build until `jrs update` pins it again. A missing jar is an error
 that names its path. `jrs tree` shows it as `ojdbc = libs/ojdbc11.jar`,
@@ -687,7 +683,7 @@ local = { url = "file://~/.m2/repository", groups = ["com.acme"] }
 | `jrs doc` | Generate API docs into `target/doc`: Javadoc, or Scaladoc / Groovydoc for Scala and Groovy code. |
 | `jrs clean` | Remove `target/`. |
 | `jrs tree [--depth <n>] [--why <artifact>] [--tool <name>] [--task <name>]` | Print the resolved dependency graph, every path that leads to one artifact, a compiler's own graph (`kotlin-compiler`, `scala-compiler`, `groovy-compiler`), the obfuscator's (`obfuscator`), or a task's. |
-| `jrs classpath [--test \| --runtime]` | Print the resolved classpath, for editors and `java -cp "$(jrs classpath)"`. |
+| `jrs classpath [--test \| --runtime \| --suite <name>]` | Print the resolved classpath, for editors and `java -cp "$(jrs classpath)"`; with `--suite`, a [test suite's](#test-suites). |
 | `jrs update` | Re-resolve and rewrite `jrs.lock`. |
 | `jrs verify` | Re-hash the cached dependency jars against the checksums in `jrs.lock`. |
 | `jrs outdated` | List declared dependencies and `[managed]` versions that have newer releases. |
@@ -706,6 +702,7 @@ local = { url = "file://~/.m2/repository", groups = ["com.acme"] }
 | `jrs task <name> [--watch] [-- args...]` | Run a task from `jrs.toml`, and whatever it depends on. See [Tasks and hooks](#tasks-and-hooks). |
 | `jrs task --list` | List the tasks, their descriptions and the hooks that run them. |
 | `jrs metadata [--no-deps]` | Print the project model as JSON, for editors and tools. |
+| `jrs members [--for build\|package\|test]` | In a [workspace](#workspaces), print the names of the members a command would act on, one per line, in build order: with `--since <rev>`, those a git revision selects. |
 | `jrs fetch [--sources]` | Download the dependencies into the cache without building, and make the `javac` caches for the project's JDK; with `--sources`, also their `-sources.jar`s. |
 
 `--no-build-cache` on `build`, `test`, `run`, `package`, `install` and `task` leaves the
@@ -731,6 +728,9 @@ Global flags: `-v/--verbose`, `-q/--quiet`, `--offline`, `-j/--jobs <n>`
 (downloads at once, and in a workspace members built at once),
 `--manifest-path <p>`, `-p/--module <name>` (in a [workspace](#workspaces),
 act on that member and the members it depends on; repeatable),
+`--since <rev>` (in a workspace, act on the members that changed since a git
+revision, and those that depend on them; `build`, `test`, `package`, `install`,
+`doc` and `members` only; see [Only what a branch changed](#only-what-a-branch-changed)),
 `--progress <auto|always|never>`, `--color <auto|always|never>`,
 `--charset <auto|unicode|ascii>`.
 
@@ -837,8 +837,9 @@ numbers go to `target/.jrs/timings.txt` as tab-separated columns, even under
 `jrs metadata` prints the project model as JSON on stdout, the way
 `cargo metadata` does. It includes the source and resource roots for each
 language, the output directories, the compile, runtime and test classpaths
-(each jar with its coordinate), the JDK and `--release`, the main class and
-the tasks. It resolves the dependencies but never compiles. `--no-deps` skips
+(each jar with its coordinate), each [test suite](#test-suites)'s sources and
+classpath under `suites`, the JDK and `--release`, the main class and the
+tasks. It resolves the dependencies but never compiles. `--no-deps` skips
 resolution. [SPEC §5.4](SPEC.md#54-the-project-model-jrs-metadata-and-jrs-fetch)
 has the full schema. `jrs fetch` downloads everything a build needs without
 building, the tools of its tasks included, which warms a CI cache for
@@ -1109,10 +1110,7 @@ the projects that pin its version.
 JUnit XML reports land in `target/test-reports`, where CI systems look for
 them. `[test] jvm-args` sets the test JVM's arguments, and `[test] env` and
 `java-agents` its environment and agents (see
-[`[run]`, `[test]` and `[package]`](#run-test-and-package)). When the arguments
-would not fit one command line — a few hundred workspace members do that on
-Windows — they go into an `@argfile` under `target/.jrs` instead, which the
-launcher expands before it starts.
+[`[run]`, `[test]` and `[package]`](#run-test-and-package)).
 
 **Test suites.**
 
@@ -1122,20 +1120,61 @@ test-dir = "src/e2e/java"                    # required
 test-resource-dir = "src/e2e/resources"      # beside test-dir unless set
 jvm-args = ["--enable-preview", "-Dplaywright.headless=true"]
 env = { BASE_URL = "http://localhost:8080" }
-cwd = "work"                                     # optional, as [test]'s
 forks = 1                                    # optional, as [test]'s
 retries = 0                                  # optional, as [test]'s
+
+[test.suites.e2e.dependencies]               # optional: libraries of its own
+"com.microsoft.playwright:playwright" = "1.49.0"
+"org.testcontainers:postgresql" = {}         # versioned by [managed]
+fixtures = { path = "../fixtures" }          # another member of a workspace
 ```
 
 A suite is a second set of tests with sources of its own — integration or
 end-to-end tests, Gradle's extra source set with a `Test` task over it.
 `jrs test --suite e2e` compiles it into `target/suites/e2e/classes` against
-the main classes, the default test classes and the test classpath, copies its
-resources beside them, and runs it with its own `jvm-args` and `env`, not
-`[test]`'s; `test.java-agents` and `test.jacoco-version` still apply. Its
-reports go to `target/suites/e2e/test-reports`, so `--rerun-failed` reruns
-the suite's failures. Plain `jrs test` never runs a suite, and the suites use
-the dev-dependencies: there is no per-suite dependency table.
+the main classes, the default test classes and the test classpath, and the
+suite's own dependencies on top of them, copies its resources beside them, and
+runs it with its own `jvm-args` and `env`, not `[test]`'s;
+`test.java-agents` and `test.jacoco-version` still apply. Its reports go to
+`target/suites/e2e/test-reports`, so `--rerun-failed` reruns the suite's
+failures. Plain `jrs test` never runs a suite.
+
+`[test.suites.<name>.dependencies]` takes what [`[dependencies]`](#dependencies-and-dev-dependencies)
+does: a coordinate with a version, `exclusions` and a `classifier`, a version
+left out for [`[managed]`](#managed) to give, a jar kept in the project, and,
+in a workspace, another member by `path`. Only `compile-only` and
+`runtime-only` are refused, since a suite compiles and runs against one
+classpath, as the tests do. What it names is on that suite's classpath alone:
+not on the default tests', not on another suite's, not on the one the main
+sources compile against, and in nothing `jrs package` writes. So a default
+test that uses a suite's library does not compile, as in Gradle, where
+`integrationImplementation` extends `testImplementation` and not the other
+way round.
+
+The suite's libraries join the project's one resolution and `jrs.lock`. What
+the main sources and the default tests need is settled first, as it is without
+suites, and a suite adds libraries to that without moving any of it: a suite
+that asks for another version of a library they already reach gets theirs,
+with a warning that names the suite. Between suites, nearest-wins decides as
+it does everywhere, the suite declared first winning a tie, so a library two
+suites ask for at different versions is resolved once, and both get that
+version. The lockfile marks what only suites reach with `classpath = "suite"`
+and `suites = ["e2e"]`, and lists each suite's own entries in
+`suite-roots = { e2e = ["group:artifact"] }`; a manifest whose suites declare
+nothing has the lockfile it always had, byte for byte.
+
+In a [workspace](#workspaces), a suite's `path` entry names another member,
+which is built before the member whose suite names it, as a
+`[dev-dependencies]` member is, so two members cannot name each other this way
+and in `[dependencies]` at once. Its classes and what it depends on are on
+that suite's classpath alone, and a member that depends on the suite's own
+member does not get them.
+
+`jrs classpath --suite e2e` prints a suite's classpath, `jrs tree` marks what
+only a suite brings in `(suite e2e)`, and `jrs metadata` lists each suite
+under `suites`, with its classpath. `jrs add` and `jrs remove` edit
+`[dependencies]` and `[dev-dependencies]` only, so a suite's table is written
+by hand.
 
 **Only what a change reaches.** `jrs test` remembers the class directories as
 the last run left them, in `target/.jrs/test.tested`, and runs only the test
@@ -1515,11 +1554,10 @@ api = { path = "../api" }
   nothing under it takes the root's version.
 - **Depending on a member** is a `path` to its directory, keyed by its
   `project.name`, in `[dependencies]` (with `compile-only` or `runtime-only` if
-  needed) or `[dev-dependencies]`. Its classes go where its jar would, and its
-  own dependencies come with it, as a jar's transitive ones do. Members whose
-  *compile* dependencies form a cycle are an error that names the cycle; a
-  cycle through a `runtime-only` or `[dev-dependencies]` edge is not, since
-  neither is compiled against.
+  needed), `[dev-dependencies]` or a [test suite's](#test-suites) own
+  dependencies. Its classes go where its jar would, and its
+  own dependencies come with it, as a jar's transitive ones do. Members that
+  depend on each other in a cycle are an error that names the cycle.
 - **One lockfile.** `jrs.lock` lives at the root and pins one version of every
   library for every member: the workspace is resolved once. Two members that
   declare one library at two versions get the first one's, with a warning.
@@ -1586,6 +1624,65 @@ depends-on = ["core:generate"]
 
 The other task runs in its own member, once per command, before this member's
 command reaches it.
+
+### Only what a branch changed
+
+`--since <rev>` selects the members a branch changed, so that CI and a
+developer build and test those and nothing else:
+
+```
+jrs build --since origin/main      # the changed members, and those compiled against them
+jrs test --since origin/main       # those, and the members whose tests run against them
+jrs package --since origin/main    # those, and the members whose jar carries them
+jrs members --since origin/main    # print who that is, one name per line
+```
+
+What changed is every file that differs between the merge base of `<rev>` and
+`HEAD` (`git diff <rev>...HEAD`) and your working tree: what the branch
+committed, what is edited but not committed, and what is untracked and not
+ignored. A rename counts at both ends and a deletion at the path it deleted.
+Files that `.gitignore` names are nobody's change, so keep `target/` in it.
+
+Each changed file belongs to the member whose directory is the longest prefix
+of its path. A change to a member selects it and every member that depends on
+it, through other members too, along the same edges that order a build:
+
+| Command | Also selects the members that |
+| --- | --- |
+| `build`, `doc` | compile against a selected one: it is on their compile classpath, `compile-only` or not |
+| `package`, `install` | also carry it in their jar: depend on it `runtime-only` |
+| `test` | also test against it: name it in `[dev-dependencies]`, or in a test suite's `[test.suites.<name>.dependencies]` |
+
+A dev dependency, or a member only a test suite names, is not a build input, so
+`build --since` leaves its member alone while `test --since` tests it; and a
+member with a dev dependency does not inherit that dependency. As with `-p`, the
+members the selection depends on are built first, though not tested, packaged
+or installed.
+
+A change to a file that is the whole workspace's rather than one member's
+selects **every member**: the root `jrs.toml`, whose tables members inherit,
+the root `jrs.lock`, which pins what all of them link against, and any file
+under no member's directory. This errs towards running, as test selection does:
+selecting too much costs a build and selecting too little costs a wrong
+result. A member that is deleted or removed from `members` changes the root
+`jrs.toml`, so it selects every member that is left. A root that is a member
+itself owns every file no other member does, other than those two. Changes
+outside the workspace's directory are ignored.
+
+When nothing changed, the command says so and succeeds:
+
+```
+     Skipped no member changed since origin/main, so there is nothing to do
+```
+
+Anything else is an error, never a silent selection of all or none: a revision
+git cannot resolve, a directory that is not in a git work tree, a missing `git`,
+and a shallow clone that holds no common ancestor of `<rev>` and `HEAD`, which
+says to fetch more history (`git fetch --deepen`, `--unshallow`, or
+`fetch-depth: 0` in GitHub Actions). `--since` takes the place of `-p` and of
+the member the command is run from, so it cannot be combined with `-p`; and
+`--watch` and the commands that act on one member do not take it.
+
 [specs/WORKSPACES.md](specs/WORKSPACES.md) has the design.
 
 ## Sharing a library between repositories
@@ -1628,7 +1725,7 @@ consumer needs none of the library's `[managed]`:
 | `compile-only = true` | scope `provided` |
 | `runtime-only = true` | scope `runtime` |
 | `classifier`, `exclusions` | `<classifier>`, `<exclusions>` |
-| `[dev-dependencies]` | left out |
+| `[dev-dependencies]`, a test suite's `[test.suites.<name>.dependencies]` | left out |
 | a local jar (`path = ...`) | refused, with exit code `2`: nothing could resolve it |
 
 The project that uses the library names the repository and depends on it:
@@ -1877,11 +1974,16 @@ named after the task, less a leading `test`: `testE2e` becomes `e2e`,
 `assemble` or `bootJar` becomes a `pre-compile` hook, the earliest point
 before all of them, which `jrs test` and `jrs run` pass through too; on
 `bootRun` it becomes `pre-run`, or nothing if `pre-compile` has it already.
-The `jacoco` plugin's `toolVersion` becomes `test.jacoco-version`.
+The `jacoco` plugin's `toolVersion` becomes `test.jacoco-version`. What the
+suite's source set declares in its own configurations — `integrationImplementation`,
+`integrationApi`, `integrationCompileOnly`, `integrationRuntimeOnly` — becomes
+the suite's `[test.suites.<name>.dependencies]`, a `compileOnly` or
+`runtimeOnly` one as a plain entry, since a suite has one classpath, and a
+`project(":x")` in a multi-project build as a member by `path`.
 
 `environment` and `workingDir` on Gradle's `run` and `test` tasks become
-`run.env`, `run.cwd`, `test.env` and `test.cwd` when they are literals. A
-`-javaagent:` in `jvmArgs` is a path into Gradle's cache, so it is reported, except for
+`run.env`, `run.cwd` and `test.env` when they are literals. A `-javaagent:` in
+`jvmArgs` is a path into Gradle's cache, so it is reported, except for
 Mockito's own recipe, which becomes
 `test.java-agents = ["org.mockito:mockito-core"]`.
 
@@ -1981,9 +2083,8 @@ versionless `org.jetbrains.kotlin:kotlin-*` dependency, such as
 rather than a BOM's.
 Kotlin compiler flags — Gradle's `freeCompilerArgs`, Maven's `<args>` —
 become `kotlinc-args` when they are literals, and so do the switches of
-`compilerOptions { }` (`javaParameters`, `allWarningsAsErrors`). Gradle's
-`explicitApi` mode becomes `main-kotlinc-args`, the main sources being the
-only ones it checks. The compiler plugins `[kotlin] plugins` knows — `kotlin("plugin.serialization")`,
+`compilerOptions { }` (`javaParameters`, `allWarningsAsErrors`). The compiler
+plugins `[kotlin] plugins` knows — `kotlin("plugin.serialization")`,
 `plugin.spring`, `plugin.jpa`, Maven's `<compilerPlugins>` — go there; kapt
 and a bare `allopen` or `noarg` are reported.
 
