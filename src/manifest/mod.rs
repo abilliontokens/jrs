@@ -435,6 +435,7 @@ impl TestSuite {
             test_dir,
             jvm_args: Vec::new(),
             env: Vec::new(),
+            cwd: None,
             retries: 0,
             forks: 0,
             dependencies: Vec::new(),
