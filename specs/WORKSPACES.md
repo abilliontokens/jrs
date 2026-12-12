@@ -84,6 +84,9 @@ internal = "https://nexus.example.com/repository/maven-public/"
   its own, which `jrs install` alone reads. The root's own `project.group`
   does the same when `group` is left out; a pure aggregator has only this key
   to write it once.
+- **`since-ignore`** is a list of globs, relative to the root, of files that
+  no member owns and `--since` takes for nobody's change (§6.5). Empty by
+  default, so a file under no member selects every member.
 - **A root without `[project]` is a pure aggregator**: it has no sources and
   builds nothing itself. A root with `[project]` is a member too, the first
   one, and its own `[dependencies]`, `[tasks]` and the rest apply to it as to
@@ -399,8 +402,20 @@ the one version of each library every member links against; and any file that
 no member's directory holds, since it may be anything's input. A member that is
 deleted, renamed or added changes the root's `jrs.toml`, so these select every
 member that is left. This errs towards running, which is the rule of test
-selection (`compile/impact.rs`) too. Nothing narrows it: a documentation file
-beside the members selects them all.
+selection (`compile/impact.rs`) too.
+
+**What `workspace.since-ignore` takes out.** A changed file that matches one of
+its globs and that no member's directory holds changes nothing: it selects no
+member, not even every member. A glob is a `/`-separated path relative to the
+root; `*` and `?` stay within a segment, and `**` is a whole segment that
+matches any number of them, none included (`expand::glob_matches`, which
+`resources.expand` uses too). Three things are never ignored: a file in a
+member's directory, whatever matches it, and the root's `jrs.toml` and
+`jrs.lock`. A root that is a member owns the files no other member's directory
+holds, and those can be ignored. Patterns are checked when the workspace
+loads, and one that is empty, absolute, has a `.`, `..` or empty segment (a
+trailing `/`) or a backslash, or puts `**` inside a segment, is a manifest
+error naming it.
 
 **Nothing changed** prints `Skipped   no member changed since <rev>, so there
 is nothing to do` and exits `0`, for `build`, `test` and the rest alike;

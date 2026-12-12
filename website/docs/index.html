@@ -2978,6 +2978,23 @@ jrs members --since origin/main --for test</pre>
   Changes outside the workspace's directory are ignored.
 </p>
 <p>
+  Files no member owns that cannot be anything's input, such as documentation and CI
+  configuration, can be named under <code>[workspace]</code> so that changing them selects
+  nothing:
+</p>
+<pre data-lang="toml">[workspace]
+members = ["core", "app"]
+since-ignore = ["docs/**", "tools/**", ".github/**", "*.md"]</pre>
+<p>
+  A pattern is a path relative to the root: <code>*</code> and <code>?</code> stay within a path
+  segment, and a whole segment <code>**</code> stands for any number of them. A file in a member's
+  directory always counts, whatever matches it, and the root's <code>jrs.toml</code> and
+  <code>jrs.lock</code> are never ignored. A root that is a member owns the files no other
+  member's directory holds, and <code>since-ignore</code> can name those. When every changed file
+  is ignored the command reads it as no change. An absolute pattern, one with <code>..</code> in
+  it or one ending in <code>/</code> is an error when the workspace loads.
+</p>
+<p>
   When nothing changed, the command says <code>no member changed since &lt;rev&gt;, so there is
   nothing to do</code> and exits <code>0</code>. Anything else is an error, never a silent
   selection of all or none: a revision git cannot resolve, a directory outside a git work tree, no

@@ -1623,6 +1623,26 @@ result. A member that is deleted or removed from `members` changes the root
 itself owns every file no other member does, other than those two. Changes
 outside the workspace's directory are ignored.
 
+Files that no member owns and that cannot be anything's input, such as
+documentation and CI configuration, can be named under `[workspace]` so that
+changing them selects nothing:
+
+```toml
+[workspace]
+members = ["core", "app"]
+since-ignore = ["docs/**", "tools/**", ".github/**", "*.md"]
+```
+
+A pattern is a path relative to the root: `*` and `?` stay within a path
+segment, and a whole segment `**` stands for any number of them (`docs/**` is
+what is under `docs`). A file in a member's directory always counts, whatever
+matches it, and the root's `jrs.toml` and `jrs.lock` are never ignored. A root
+that is a member owns the files no other member's directory holds, and
+`since-ignore` can name those. A change that leaves every changed file ignored
+reads as no change at all. A pattern that is not a relative path, such as an
+absolute one, one with `..` in it or one ending in `/`, is an error when the
+workspace loads.
+
 When nothing changed, the command says so and succeeds:
 
 ```
