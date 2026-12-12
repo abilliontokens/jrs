@@ -1861,3 +1861,61 @@ fn a_member_a_test_suite_names_is_selected_for_test_and_not_for_build() {
         "itest's suite tests against core, though core is no build input of itest"
     );
 }
+
+#[test]
+fn since_ignore_lets_a_docs_only_change_select_nothing() {
+    require_git!();
+    let scratch = Scratch::new("ws-since-ignore");
+    let root = graph(&scratch);
+    let manifest = std::fs::read_to_string(root.join("jrs.toml")).unwrap();
+    std::fs::write(
+        root.join("jrs.toml"),
+        manifest.replace(
+            "[workspace]\n",
+            "[workspace]\nsince-ignore = [\"docs/**\", \".github/**\", \"**/*.md\", \"jrs.*\"]\n",
+        ),
+    )
+    .unwrap();
+    commit_all(&root, "ignore what is not a member's");
+    git(&root, &["checkout", "-q", "-b", "feature"]);
+
+    scratch.write("ws/docs/guide.md", "words\n");
+    scratch.write("ws/.github/ci.yml", "on: push\n");
+    scratch.write("ws/README.md", "readme\n");
+    let (code, out, err) = jrs(&scratch, &root, &["build", "--since", "main"]);
+    assert_eq!(code, 0, "{err}");
+    assert!(
+        err.contains("no member changed since main, so there is nothing to do"),
+        "{err}"
+    );
+    assert!(!err.contains("Compiling"), "{err}");
+    assert_eq!(out, "");
+    assert!(listed(&scratch, &root, &["members", "--since", "main"]).is_empty());
+
+    // A root-level file the patterns do not name still selects every member.
+    scratch.write("ws/Makefile", "all:\n");
+    let (code, out, err) = jrs(&scratch, &root, &["members", "--since", "main"]);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(out.lines().count(), 8, "{out}");
+    assert!(err.contains("`Makefile` is the workspace's"), "{err}");
+    std::fs::remove_file(root.join("Makefile")).unwrap();
+
+    // A member's own files are never ignored, whatever matches them.
+    scratch.write("ws/tool/NOTES.md", "notes\n");
+    assert_eq!(
+        listed(
+            &scratch,
+            &root,
+            &["members", "--since", "main", "--for", "build"]
+        ),
+        ["tool"]
+    );
+    std::fs::remove_file(root.join("tool/NOTES.md")).unwrap();
+
+    // And the root's lockfile never is, though `jrs.*` names it.
+    scratch.write("ws/jrs.lock", "version = 3\n");
+    let (code, out, err) = jrs(&scratch, &root, &["members", "--since", "main"]);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(out.lines().count(), 8, "{out}");
+    assert!(err.contains("`jrs.lock` is the workspace's"), "{err}");
+}
