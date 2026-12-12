@@ -26,7 +26,7 @@ const SHARED: &[&str] = &["java", "repositories", "managed"];
 /// The language tables, whose keys a member inherits only when it turns the
 /// language on itself: whether a member is Kotlin is its own business.
 const SHARED_LANGUAGES: &[&str] = &["kotlin", "scala", "groovy"];
-const WORKSPACE_KEYS: &[&str] = &["members", "parallel-tests", "group"];
+const WORKSPACE_KEYS: &[&str] = &["members", "parallel-tests", "group", "since-ignore"];
 
 /// A loaded workspace: the root and every member's manifest.
 #[derive(Debug)]
@@ -49,6 +49,10 @@ pub struct Workspace {
     /// once, up to `--jobs` (`specs/WORKSPACES.md` §6.2). Off by default,
     /// since suites that share a port or a database would race.
     pub parallel_tests: bool,
+    /// `workspace.since-ignore`: globs, relative to the root, of files that
+    /// no member owns and `--since` takes for nobody's change
+    /// (`specs/WORKSPACES.md` §6.5).
+    pub since_ignore: Vec<String>,
 }
 
 /// One member: its manifest, as inherited, and the members it depends on.
@@ -279,6 +283,28 @@ impl Workspace {
                 JrsError::manifest("`workspace.parallel-tests` must be `true` or `false`")
             })?,
         };
+        let since_ignore = match section.get("since-ignore") {
+            None => Vec::new(),
+            Some(value) => {
+                let globs = value.as_array().and_then(|a| {
+                    a.iter()
+                        .map(|g| g.as_str().map(str::to_string))
+                        .collect::<Option<Vec<_>>>()
+                });
+                let globs = globs.ok_or_else(|| {
+                    JrsError::manifest("`workspace.since-ignore` must be an array of strings")
+                })?;
+                for glob in &globs {
+                    check_glob(glob).map_err(|why| {
+                        JrsError::manifest(format!(
+                            "`workspace.since-ignore` has `{glob}`, which {why}; a pattern is \
+                             a path relative to the root, such as `docs/**` or `*.md`"
+                        ))
+                    })?;
+                }
+                globs
+            }
+        };
 
         let shared: toml::Table = table
             .iter()
@@ -397,6 +423,7 @@ impl Workspace {
             order,
             warnings,
             parallel_tests,
+            since_ignore,
         })
     }
 
@@ -482,6 +509,13 @@ impl Workspace {
             .map(|(i, _)| i)
     }
 
+    /// Whether `workspace.since-ignore` names `path`.
+    fn ignores(&self, path: &str) -> bool {
+        self.since_ignore
+            .iter()
+            .any(|glob| crate::expand::glob_matches(glob, path))
+    }
+
     /// The members that changing `paths` selects, each relative to the root
     /// and `/`-separated: the members that own them, and the members that a
     /// change in those reaches along the edges the scheduler orders builds
@@ -491,23 +525,28 @@ impl Workspace {
     /// owns, selects every member: the root's tables are inherited by all of
     /// them and its lockfile pins what all of them link against, and a file
     /// outside the members may be anything's input. Selecting more than
-    /// needed costs a build, and selecting less costs a wrong result.
+    /// needed costs a build, and selecting less costs a wrong result. The
+    /// exception is a file `workspace.since-ignore` names, which is nobody's
+    /// change: the root's `jrs.toml` and `jrs.lock` are never ignored, nor is
+    /// a file in a member's directory. A root that is a member owns the files
+    /// no other member's directory holds, and those can be ignored.
     #[must_use]
     pub fn reached(&self, paths: &[String], reach: Dependents) -> Affected {
+        let everything = |path: &String| Affected {
+            changed: self.order.clone(),
+            selected: self.order.clone(),
+            everything: Some(path.clone()),
+        };
         let mut changed = vec![false; self.members.len()];
         for path in paths {
-            let owner = (path != MANIFEST_FILE && path != LOCK_FILE)
-                .then(|| self.owner(path))
-                .flatten();
-            match owner {
+            if path == MANIFEST_FILE || path == LOCK_FILE {
+                return everything(path);
+            }
+            match self.owner(path) {
+                Some(i) if self.members[i].dir != "." => changed[i] = true,
+                _ if self.ignores(path) => {}
                 Some(i) => changed[i] = true,
-                None => {
-                    return Affected {
-                        changed: self.order.clone(),
-                        selected: self.order.clone(),
-                        everything: Some(path.clone()),
-                    };
-                }
+                None => return everything(path),
             }
         }
         let in_order = |keep: &dyn Fn(usize) -> bool| -> Vec<usize> {
@@ -1473,6 +1512,36 @@ fn shared_list() -> String {
     all.join(", ")
 }
 
+/// Why `glob` cannot be a `workspace.since-ignore` pattern, if it cannot: it
+/// is a `/`-separated path relative to the root, whose segments may hold `*`
+/// and `?`, with `**` for any number of whole segments.
+fn check_glob(glob: &str) -> std::result::Result<(), &'static str> {
+    if glob.is_empty() {
+        return Err("is empty");
+    }
+    if glob.contains('\\') {
+        return Err("has a backslash, and paths are `/`-separated");
+    }
+    if glob.starts_with('/') || Path::new(glob).is_absolute() {
+        return Err("is absolute");
+    }
+    for segment in glob.split('/') {
+        if segment.is_empty() {
+            return Err(
+                "has an empty segment, from a doubled or trailing `/`; `docs/**` is what is \
+                 under `docs`",
+            );
+        }
+        if segment == "." || segment == ".." {
+            return Err("has a `.` or `..` segment");
+        }
+        if segment.contains("**") && segment != "**" {
+            return Err("has `**` inside a segment, and `**` is a whole segment");
+        }
+    }
+    Ok(())
+}
+
 /// The table at `path`, or `None` when there is no file.
 fn read_table(path: &Path) -> Result<Option<toml::Table>> {
     match std::fs::read_to_string(path) {
@@ -2297,5 +2366,104 @@ mod tests {
         );
         let itest = ["itest/src/main/java/B.java".to_string()];
         assert_eq!(selected(&itest, Dependents::Build), ["itest", "outer"]);
+    }
+
+    #[test]
+    fn since_ignore_drops_what_no_member_owns_and_nothing_else() {
+        let tree = Tree::new("since-ignore");
+        tree.write(
+            "jrs.toml",
+            "[workspace]\nmembers = ['core', 'tool']\n\
+             since-ignore = ['docs/**', '.github/**', '*.md', '**/*.md', '*']\n",
+        )
+        .write("core/jrs.toml", &member("core", ""))
+        .write("tool/jrs.toml", &member("tool", ""));
+        let ws = tree.load().unwrap();
+        let reached = |paths: &[&str]| {
+            let paths: Vec<String> = paths.iter().map(ToString::to_string).collect();
+            ws.reached(&paths, Dependents::Test)
+        };
+        for ignored in ["docs/design/a.png", ".github/workflows/ci.yml", "README.md"] {
+            let r = reached(&[ignored]);
+            assert!(r.selected.is_empty() && r.everything.is_none(), "{ignored}");
+        }
+        let mixed = reached(&["docs/a.md", "tool/src/A.java"]);
+        assert_eq!(
+            named(&ws, &mixed.selected),
+            ["tool"],
+            "the rest still counts"
+        );
+        assert_eq!(
+            named(&ws, &reached(&["core/docs/a.md"]).selected),
+            ["core"],
+            "a member's own files always count, whatever a pattern says"
+        );
+        assert_eq!(
+            reached(&["scripts/release.sh"]).everything.as_deref(),
+            Some("scripts/release.sh"),
+            "a file no pattern names selects every member"
+        );
+        for workspace_wide in ["jrs.toml", "jrs.lock"] {
+            assert_eq!(
+                reached(&["docs/a.md", workspace_wide])
+                    .everything
+                    .as_deref(),
+                Some(workspace_wide),
+                "`*` names it, and it is still never ignored"
+            );
+        }
+    }
+
+    #[test]
+    fn since_ignore_reaches_the_files_a_root_member_owns_by_default() {
+        let tree = Tree::new("since-ignore-root");
+        tree.write(
+            "jrs.toml",
+            "[workspace]\nmembers = ['core']\nsince-ignore = ['docs/**']\n\
+             [project]\nname = 'root'\nversion = '1'\n",
+        )
+        .write("core/jrs.toml", &member("core", ""));
+        let ws = tree.load().unwrap();
+        let reached = |path: &str| ws.reached(&[path.to_string()], Dependents::Test);
+        assert!(reached("docs/a.md").selected.is_empty());
+        assert_eq!(named(&ws, &reached("src/Main.java").selected), ["root"]);
+        assert_eq!(named(&ws, &reached("README.md").selected), ["root"]);
+    }
+
+    #[test]
+    fn a_since_ignore_that_is_not_a_pattern_is_refused() {
+        let load = |value: &str| {
+            let tree = Tree::new("since-ignore-bad");
+            tree.write(
+                "jrs.toml",
+                &format!("[workspace]\nmembers = ['core']\nsince-ignore = {value}\n"),
+            )
+            .write("core/jrs.toml", &member("core", ""));
+            tree.load().unwrap_err().to_string()
+        };
+        for (value, why) in [
+            ("['']", "is empty"),
+            ("['/docs/**']", "is absolute"),
+            ("['docs/']", "empty segment"),
+            ("['docs//a']", "empty segment"),
+            ("['../outside/**']", "`.` or `..` segment"),
+            ("['./docs/**']", "`.` or `..` segment"),
+            ("['docs\\\\a']", "backslash"),
+            ("['a**b/c']", "`**` is a whole segment"),
+        ] {
+            let err = load(value);
+            assert!(
+                err.contains("`workspace.since-ignore` has"),
+                "{value}: {err}"
+            );
+            assert!(err.contains(why), "{value}: {err}");
+        }
+        for value in ["'docs/**'", "[1]", "{ a = 1 }"] {
+            let err = load(value);
+            assert!(
+                err.contains("`workspace.since-ignore` must be an array of strings"),
+                "{value}: {err}"
+            );
+        }
     }
 }
